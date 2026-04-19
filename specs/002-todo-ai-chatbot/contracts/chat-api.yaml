@@ -1,0 +1,271 @@
+openapi: "3.1.0"
+info:
+  title: Todo AI Chatbot API
+  version: "1.0.0"
+  description: |
+    New endpoints introduced by Phase III Todo AI Chatbot.
+    All endpoints require JWT Bearer authentication.
+    The user_id in the path must match the user_id claim in the JWT.
+
+servers:
+  - url: http://localhost:8000
+    description: Local development
+  - url: https://api.{domain}
+    description: Production
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    ChatRequest:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: Natural language message from the user
+          example: "Add a task to buy groceries"
+
+    ChatResponse:
+      type: object
+      required:
+        - conversation_id
+        - message_id
+        - role
+        - content
+        - created_at
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+          description: ID of the conversation this message belongs to
+        message_id:
+          type: string
+          format: uuid
+          description: ID of the assistant message created for this turn
+        role:
+          type: string
+          enum: [assistant]
+          description: Always "assistant" for chat responses
+        content:
+          type: string
+          description: Human-readable natural language reply from the AI assistant
+          example: "Done! I've added 'buy groceries' to your task list."
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 timestamp of when the assistant message was created
+
+    MessageItem:
+      type: object
+      required:
+        - message_id
+        - role
+        - content
+        - created_at
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    MessageHistoryResponse:
+      type: object
+      required:
+        - conversation_id
+        - messages
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageItem'
+
+    ErrorResponse:
+      type: object
+      required:
+        - detail
+      properties:
+        detail:
+          type: string
+          description: Human-readable error description
+
+security:
+  - bearerAuth: []
+
+paths:
+  /api/{user_id}/chat:
+    post:
+      summary: Send a chat message and receive an AI assistant reply
+      description: |
+        Processes a natural language user message through the AI agent and returns
+        a human-readable assistant reply. The AI agent may invoke task management
+        tools (add, list, complete, update, delete) as part of processing.
+
+        Processing order:
+        1. Verify JWT (401 if invalid or missing)
+        2. Verify JWT user_id matches path user_id (403 if mismatch)
+        3. Validate message body (400/422 if invalid)
+        4. Load or create conversation for user
+        5. Fetch conversation history from database
+        6. Invoke AI agent with history and user message
+        7. Persist user message and assistant reply atomically
+        8. Return assistant reply
+
+        The user_id used in all tool calls is always derived from the verified JWT,
+        never from the message content.
+      operationId: postChat
+      tags: [Chat]
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The authenticated user's ID. Must match JWT user_id claim.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatRequest'
+            examples:
+              addTask:
+                summary: Add a task
+                value:
+                  message: "Add a task to buy groceries"
+              listTasks:
+                summary: List tasks
+                value:
+                  message: "What are my tasks?"
+              completeTask:
+                summary: Complete a task
+                value:
+                  message: "Mark buy groceries as done"
+      responses:
+        '200':
+          description: Assistant reply successfully generated and persisted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatResponse'
+              example:
+                conversation_id: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+                message_id: "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+                role: "assistant"
+                content: "Done! I've added 'buy groceries' to your task list."
+                created_at: "2026-03-14T10:30:00Z"
+        '400':
+          description: Message is empty or exceeds 4000 characters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid, or expired JWT token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: JWT user_id does not match path user_id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Malformed request body (missing fields or wrong types)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Rate limit exceeded (60 requests/user/minute)
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before retrying
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: AI agent failure or database error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: AI inference timeout (agent did not respond within configured limit)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/{user_id}/conversations/{conversation_id}/messages:
+    get:
+      summary: Retrieve full message history for a conversation
+      description: |
+        Returns all messages in a conversation in chronological order (oldest first).
+        Used by the frontend to populate the chat UI on page load.
+        The conversation must belong to the authenticated user.
+      operationId: getMessages
+      tags: [Chat]
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The authenticated user's ID. Must match JWT user_id claim.
+        - name: conversation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: ID of the conversation to retrieve messages from.
+      responses:
+        '200':
+          description: Ordered list of messages in the conversation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageHistoryResponse'
+        '401':
+          description: Missing, invalid, or expired JWT token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: JWT user_id does not match path user_id or conversation owner
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Conversation not found or does not belong to user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'

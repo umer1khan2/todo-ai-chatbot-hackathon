@@ -1,0 +1,19 @@
+# Node (Frontend)
+node_modules/
+.next/
+out/
+
+# Python (Backend)
+__pycache__/
+*.pyc
+venv/
+
+# Environment variables
+.env
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
